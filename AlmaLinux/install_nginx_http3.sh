@@ -92,4 +92,17 @@ sudo mkdir -p /var/www
 sudo chown -R "$WWW_USER":sharedgroup /var/www
 sudo chmod -R 2775 /var/www
 
+# Cloudflare real-IP, if the script is sitting alongside this one. Optional: a
+# server not behind Cloudflare does not need it, and skipping it only means
+# $real_client_ip is undefined — which matters solely to site configs that use it.
+REALIP_SCRIPT="$(dirname "$0")/configure_cloudflare_realip.sh"
+if [[ -f "$REALIP_SCRIPT" ]]; then
+  read -p "Configure Cloudflare real-IP (\$real_client_ip) for this server? [y/N]: " WANT_REALIP
+  if [[ "$WANT_REALIP" =~ ^[Yy]$ ]]; then
+    bash "$REALIP_SCRIPT"
+  else
+    echo "⏭️  Skipped. Run $REALIP_SCRIPT later if this server goes behind Cloudflare."
+  fi
+fi
+
 echo "✅ Nginx with HTTP/3 and QUIC installed and configured successfully."
