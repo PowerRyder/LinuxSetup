@@ -73,7 +73,16 @@ fi
 # refuses to start and every site goes down. Match the `map … $real_client_ip {`
 # FORM, not the bare name: site configs also USE the variable, and a substring
 # search would read that as a definition.
-EXISTING="$(grep -rlsE 'map[[:space:]]+[^;{]*\$real_client_ip[[:space:]]*\{' /etc/nginx/ 2>/dev/null | grep -v "^$CONF$" | head -1 || true)"
+# Backups and disabled files must be excluded. nginx reads nginx.conf and what it
+# includes — a nginx.conf.bak-20260824 left by this very script is inert, but a
+# naive search finds the map inside it and refuses to install because of a file
+# nothing loads. sites-available IS searched even though only symlinked entries
+# are live: flagging something inert costs a re-run, missing a real definition
+# costs a server that will not start.
+EXCLUDES=(--exclude='*.bak' --exclude='*.bak-*' --exclude='*.save' --exclude='*.orig'
+          --exclude='*.rpmsave' --exclude='*.rpmnew' --exclude='*~' --exclude='*.disabled'
+          --exclude='*.old' --exclude='*.dpkg-*')
+EXISTING="$(grep -rlsE 'map[[:space:]]+[^;{]*\$real_client_ip[[:space:]]*\{' /etc/nginx/ "${EXCLUDES[@]}" 2>/dev/null | grep -v "^$CONF$" | head -1 || true)"
 if [[ -n "$EXISTING" ]]; then
   echo "⚠️  \$real_client_ip is already defined in: $EXISTING"
   echo "    Two maps for one variable is an nginx startup error, so this script"
