@@ -51,10 +51,22 @@ command -v nginx >/dev/null 2>&1 || { echo "❌ nginx is not installed."; exit 1
 # box. If it is already failing, stop — otherwise there is no way to tell our
 # change from the existing fault.
 echo "🔍 Checking the current nginx config is healthy..."
-if ! nginx -t >/dev/null 2>&1; then
-  echo "❌ nginx is ALREADY failing its config test, before this script changed anything."
-  nginx -t || true
-  exit 1
+NGINX_TEST_OUT="$(nginx -t 2>&1 || true)"
+if ! echo "$NGINX_TEST_OUT" | grep -q "test is successful"; then
+  # ONE failure is expected and is the reason to run this script: a site config
+  # already references $real_client_ip and nothing defines it yet. Refusing there
+  # would be a deadlock — the script that fixes the fault declining because the
+  # fault exists.
+  if echo "$NGINX_TEST_OUT" | grep -q 'unknown "real_client_ip" variable'; then
+    echo "ℹ️  nginx currently fails with: unknown \"real_client_ip\" variable."
+    echo "   That is exactly what this script defines — continuing."
+  else
+    echo "❌ nginx is ALREADY failing its config test for an unrelated reason,"
+    echo "   before this script changed anything. Fix that first — otherwise there"
+    echo "   is no way to tell this change from the existing fault."
+    echo "$NGINX_TEST_OUT"
+    exit 1
+  fi
 fi
 
 # A second `map` for the same variable is an nginx STARTUP error — the server
