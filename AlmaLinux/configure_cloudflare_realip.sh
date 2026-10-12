@@ -97,7 +97,9 @@ if [[ -f "$CONF" ]]; then
   cp -a "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
 fi
 
-echo "📝 Writing $CONF..."
+# $1 = yes|no — whether to emit our own real_ip_header line. See the duplicate
+# handling below for when it is left out.
+write_conf() {
 cat > "$CONF" <<'EOF'
 # Real client IP behind Cloudflare — http level, applies to every site on this box.
 # Managed by LinuxSetup/AlmaLinux/configure_cloudflare_realip.sh — edit there.
@@ -139,8 +141,20 @@ set_real_ip_from 2405:8100::/32;
 set_real_ip_from 2a06:98c0::/29;
 set_real_ip_from 2c0f:f248::/32;
 
+EOF
+if [[ "$1" == "yes" ]]; then
+cat >> "$CONF" <<'EOF'
 # Only honoured from the peers listed above.
 real_ip_header CF-Connecting-IP;
+EOF
+else
+cat >> "$CONF" <<'EOF'
+# real_ip_header is deliberately absent: another http-level file already sets
+# `real_ip_header CF-Connecting-IP;`, and nginx rejects a second one in the same
+# context. That directive covers these ranges too.
+EOF
+fi
+cat >> "$CONF" <<'EOF'
 
 # $remote_addr has already been rewritten to the true client by the time this is
 # evaluated, so the map is a rename rather than a decision. It stays a map so
@@ -150,9 +164,36 @@ map $remote_addr $real_client_ip {
     default $remote_addr;
 }
 EOF
+}
+
+echo "📝 Writing $CONF..."
+write_conf yes
 
 echo "🔍 Testing nginx config..."
-if nginx -t; then
+NGINX_TEST_OUT="$(nginx -t 2>&1 || true)"
+
+# real_ip_header may appear only once per context. If something else already set
+# it at http level (often a hand-added block in nginx.conf), ours is a duplicate.
+# When that existing one already reads CF-Connecting-IP, it does the same job, so
+# drop ours and keep the ranges and map. set_real_ip_from is additive and never
+# duplicates. If it reads a different header (X-Forwarded-For, …), merging the two
+# would silently change how every site resolves client IPs, so stop instead.
+if echo "$NGINX_TEST_OUT" | grep -q '"real_ip_header" directive is duplicate'; then
+  OTHER_HEADERS="$(grep -rnsE '^[[:space:]]*real_ip_header[[:space:]]' /etc/nginx/ "${EXCLUDES[@]}" 2>/dev/null | grep -v "^$CONF:" || true)"
+  echo "ℹ️  real_ip_header is already set elsewhere:"
+  echo "$OTHER_HEADERS" | sed 's/^/     /'
+  if [[ -n "$OTHER_HEADERS" ]] && ! echo "$OTHER_HEADERS" | grep -viq 'real_ip_header[[:space:]]\+CF-Connecting-IP[[:space:]]*;'; then
+    echo "   It already reads CF-Connecting-IP — rewriting without our own real_ip_header."
+    write_conf no
+    NGINX_TEST_OUT="$(nginx -t 2>&1 || true)"
+  else
+    echo "❌ The existing real_ip_header does not read CF-Connecting-IP. Combining the"
+    echo "   two would change how every site on this box resolves client IPs, so this"
+    echo "   script will not guess. Remove or align that directive, then re-run."
+  fi
+fi
+
+if echo "$NGINX_TEST_OUT" | grep -q "test is successful"; then
   if systemctl is-active --quiet nginx; then
     systemctl reload nginx
     echo "🔁 nginx reloaded."
@@ -160,6 +201,7 @@ if nginx -t; then
   echo "✅ Done. \$real_client_ip is now available to every site on this server."
   echo "   Use it in a site config as:  proxy_set_header X-Client-IP \$real_client_ip;"
 else
+  echo "$NGINX_TEST_OUT"
   echo "❌ nginx -t failed — rolling back."
   rm -f "$CONF"
   LATEST_BAK="$(ls -1t "$CONF".bak-* 2>/dev/null | head -1 || true)"
