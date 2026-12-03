@@ -11,9 +11,15 @@ fi
 read -p "Enter NEW SSH port (e.g., 2222): " NEW_PORT
 read -p "Enter the server's IP to bind SSH to: " BIND_IP
 
-# Backup SSH config
-cp /etc/ssh/sshd_config /etc/ssh/sshd_config.bak
-echo "Backup saved to /etc/ssh/sshd_config.bak"
+if ! [[ "$NEW_PORT" =~ ^[0-9]+$ ]] || (( NEW_PORT < 1 || NEW_PORT > 65535 )); then
+  echo "Invalid port: $NEW_PORT"
+  exit 1
+fi
+
+# Backup SSH config (timestamped so re-running never overwrites the original backup)
+BACKUP="/etc/ssh/sshd_config.bak.$(date +%Y%m%d%H%M%S)"
+cp /etc/ssh/sshd_config "$BACKUP"
+echo "Backup saved to $BACKUP"
 
 # Update Port
 sed -i "/^\s*#\?\s*Port\s\+/c\Port $NEW_PORT" /etc/ssh/sshd_config
@@ -30,8 +36,38 @@ sed -i '/^\s*#\?\s*ListenAddress\s\+/d' /etc/ssh/sshd_config
 # Add our desired ListenAddress
 echo "ListenAddress $BIND_IP" >> /etc/ssh/sshd_config
 
-# Restart sshd
-systemctl restart sshd
+# SELinux only lets sshd bind ports labeled ssh_port_t (just 22 by default),
+# so a custom port must be labeled or sshd fails with "Bind ... Permission denied".
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce)" != "Disabled" ]]; then
+  if ! command -v semanage >/dev/null 2>&1; then
+    echo "Installing semanage (policycoreutils-python-utils)..."
+    dnf install -y policycoreutils-python-utils
+  fi
+  echo "Allowing SSH on TCP port $NEW_PORT in SELinux..."
+  # -a fails if the port is already defined (e.g. on a re-run); -m modifies it instead
+  semanage port -a -t ssh_port_t -p tcp "$NEW_PORT" 2>/dev/null \
+    || semanage port -m -t ssh_port_t -p tcp "$NEW_PORT"
+fi
+
+# Validate config, then restart; roll back if sshd won't come up so we don't lock ourselves out
+restore_sshd() {
+  echo "Restoring previous config from $BACKUP..."
+  cp "$BACKUP" /etc/ssh/sshd_config
+  systemctl restart sshd || true
+}
+
+if ! sshd -t; then
+  echo "sshd config test failed."
+  restore_sshd
+  exit 1
+fi
+
+if ! systemctl restart sshd; then
+  echo "sshd failed to start with the new config:"
+  journalctl -u sshd -n 10 --no-pager || true
+  restore_sshd
+  exit 1
+fi
 
 
 
