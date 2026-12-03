@@ -72,8 +72,16 @@ log_info "Docker Engine installed successfully."
 
 # --- Step 4: Start and Enable Docker Service ---
 log_info "Step 4: Starting and enabling the Docker service..."
+# Clear any earlier failure, otherwise a quick re-run hits "Start request repeated too quickly"
+systemctl reset-failed docker.service docker.socket > /dev/null 2>&1
 systemctl start docker
-if [ $? -ne 0 ]; then log_error "Failed to start Docker service."; exit 1; fi
+if [ $? -ne 0 ]; then
+    log_error "Failed to start Docker service. dockerd reported:"
+    # Show dockerd's own messages (the actual cause), not systemd's restart noise
+    journalctl -u docker.service -b --no-pager -o cat \
+        | grep -iE 'level=(error|fatal)|failed to start daemon' | tail -n 15
+    exit 1
+fi
 
 systemctl enable docker
 if [ $? -ne 0 ]; then log_error "Failed to enable Docker service."; exit 1; fi
