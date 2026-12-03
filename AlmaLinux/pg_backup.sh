@@ -39,6 +39,16 @@ cleanup() {
     rm -rf "$TEMP_BACKUP_DIR"
 }
 
+# Verify backup directory exists (created by setup_pg_backup.sh). Checked before anything
+# touches the log file, since the log lives in this directory and can't be written without it.
+if [ ! -d "$BACKUP_DIR" ]; then
+    echo "ERROR: Backup directory does not exist: $BACKUP_DIR" >&2
+    echo "Run 'sudo ./setup_pg_backup.sh' first (from the folder containing this script)." >&2
+    echo "It creates the directories, installs 7-Zip, sets the PostgreSQL version/port and installs" >&2
+    echo "the configured copy of this script at $BACKUP_DIR/pg_backup.sh, which is the one to run." >&2
+    exit 1
+fi
+
 # Set up error handling
 set -e
 trap cleanup EXIT
@@ -50,13 +60,6 @@ chmod 664 "$LOGFILE"
 chown postgres:postgres "$LOGFILE"
 
 log_message "Starting PostgreSQL backup process"
-
-# Verify backup directory exists (should be created by setup_pg_backup.sh)
-if [ ! -d "$BACKUP_DIR" ]; then
-    log_message "ERROR: Backup directory does not exist: $BACKUP_DIR"
-    log_message "Please run setup_pg_backup.sh first to create the required directories"
-    exit 1
-fi
 
 # Check if required tools are available
 if ! command -v 7za >/dev/null 2>&1; then
