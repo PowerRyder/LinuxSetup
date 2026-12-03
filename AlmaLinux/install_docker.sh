@@ -72,6 +72,20 @@ log_info "Docker Engine installed successfully."
 
 # --- Step 4: Start and Enable Docker Service ---
 log_info "Step 4: Starting and enabling the Docker service..."
+# Docker's default (iptables) networking needs the xt_addrtype kernel module. On EL10 it ships in
+# kernel-modules-extra, which minimal/cloud images often leave out; without it dockerd fails with
+# "Extension addrtype revision 0 not supported, missing kernel module?"
+if ! modprobe xt_addrtype > /dev/null 2>&1; then
+    log_warn "Kernel module xt_addrtype is missing. Installing kernel-modules-extra for kernel $(uname -r)..."
+    # Prefer the build matching the running kernel so no reboot is needed; fall back to the latest
+    dnf install -y "kernel-modules-extra-$(uname -r)" > /dev/null 2>&1 || dnf install -y kernel-modules-extra
+    if ! modprobe xt_addrtype > /dev/null 2>&1; then
+        log_error "xt_addrtype still can't be loaded for the running kernel ($(uname -r))."
+        log_error "kernel-modules-extra was likely installed for a newer kernel. Reboot into it, then re-run this script."
+        exit 1
+    fi
+    log_info "xt_addrtype loaded."
+fi
 # Clear any earlier failure, otherwise a quick re-run hits "Start request repeated too quickly"
 systemctl reset-failed docker.service docker.socket > /dev/null 2>&1
 systemctl start docker
